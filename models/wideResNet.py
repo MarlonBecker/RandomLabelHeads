@@ -6,7 +6,7 @@ import torch.nn.functional as F
 
 from utility.args import Args
 
-Args.add_argument("--widthFactor", type=float, help="width factor of the resulting Wide ResNet")
+Args.add_argument("--widthFactor", type=int, help="width factor of the resulting Wide ResNet")
 
 class BasicBlock(nn.Module):
     def __init__(self, in_planes, out_planes, stride, dropRate=0.0):
@@ -20,9 +20,9 @@ class BasicBlock(nn.Module):
         self.conv2 = nn.Conv2d(out_planes, out_planes, kernel_size=3, stride=1,
                                padding=1, bias=False)
         self.droprate = dropRate
-        self.equalInOut = (in_planes == out_planes) and stride == 1
-        self.shortcut = (not self.equalInOut) and nn.Conv2d(in_planes, out_planes, kernel_size=1, stride=stride,
-                               padding=0, bias=False) or torch.nn.Identity()
+        self.equalInOut = (in_planes == out_planes)
+        self.convShortcut = (not self.equalInOut) and nn.Conv2d(in_planes, out_planes, kernel_size=1, stride=stride,
+                               padding=0, bias=False) or None
     def forward(self, x):
         if not self.equalInOut:
             x = self.bn1(x)
@@ -33,7 +33,7 @@ class BasicBlock(nn.Module):
         if self.droprate > 0:
             out = F.dropout(out, p=self.droprate, training=self.training)
         out = self.conv2(out)
-        return torch.add(self.shortcut(x), out)
+        return torch.add(x if self.equalInOut else self.convShortcut(x), out)
 
 class NetworkBlock(nn.Module):
     def __init__(self, nb_layers, in_planes, out_planes, block, stride, dropRate=0.0):
@@ -58,26 +58,9 @@ class WideResNet(nn.Module):
         self.num_classes = num_classes
         self.subLabels = Args.subLabels
 
-        self.allowFactors = [1/8, 1/16, 1/32, 1/64] # Allowed values smaller .25 for Args.widthFactor (=widen_factor).
-
+        nChannels = [16, 16*widen_factor, 32*widen_factor, 64*widen_factor]
         if (depth - 4) % 6 != 0:
             raise RuntimeError(f"Depth = {depth} does not follow 6*n + 4, n \\in N")
-
-        if widen_factor in self.allowFactors:
-            UserWarning(f"Be aware that with an 'Args.widthFactor' smaller than .25, the first conv layer and possibly "
-                        f"other layers' output channels cannot be scaled. "
-                        f"In this case, the number of output channels for, e.g., conv1 is always equal to 1. "
-                        f"Your width factor: {widen_factor}. ")
-        #elif widen_factor % .25 != 0:
-        #    raise RuntimeError(f"WRN width factor = {widen_factor} (Args.widthFactor) has to be divisible by 0.25 or "
-        #                       f"it must hold Args.widthFactor \\in {self.allowFactors}.")
-
-        # Original WRN paper implementation (be aware that He et al. always use 64 channels for the first conv layer).
-        # This is different to the double descent paper (as well as mentioned to the original ResNet paper).
-        # nChannels = [16, 16*widen_factor, 32*widen_factor, 64*widen_factor]
-        # Implementation for double descent experiments (default behavior for widen_factor=4 is unchanged!).
-        nChannels = [max(1, int(4 * widen_factor)), max(1, int(16 * widen_factor)), max(1, int(32 * widen_factor)), int(64 * widen_factor)]
-
         n = (depth - 4) / 6
         block = BasicBlock
         # 1st conv before any network block
@@ -103,9 +86,13 @@ class WideResNet(nn.Module):
                 layers.append(nn.ReLU(inplace=True))
         singleHead = nn.Sequential(*layers)
         if Args.singleHead:
-            self.subPredictionsNet = singleHead
+            singleHead_subPredictionsNet = singleHead
         else:
-            self.subPredictionsNet = nn.ModuleList([deepcopy(singleHead) for _ in range(self.num_classes)])
+            singleHead_subPredictionsNet = nn.ModuleList([deepcopy(singleHead) for _ in range(self.num_classes)])
+
+        attachmentPoints = 4
+        self.subPredictionsNet = nn.ModuleList([deepcopy(singleHead_subPredictionsNet) for _ in range(attachmentPoints)])
+
 
         for m in self.modules():
             if isinstance(m, nn.Conv2d):
@@ -124,9 +111,13 @@ class WideResNet(nn.Module):
                 m.track_running_stats = track_running_stats
 
     def forward(self, x):
+        subOuts = []
         out = self.conv1(x)
+        subOuts.append(self.subPredictionsNet[0](F.avg_pool2d(out, 8, 8, 0).view(-1, self.nChannels)))
         out = self.block1(out)
+        subOuts.append(self.subPredictionsNet[1](F.avg_pool2d(out, 16, 16, 0).view(-1, self.nChannels)))
         out = self.block2(out)
+        subOuts.append(self.subPredictionsNet[2](F.avg_pool2d(out, (16, 8), (16, 8), 0).view(-1, self.nChannels)))
         out = self.block3(out)
         out = self.bn1(out)
         out = self.relu(out)
@@ -136,10 +127,11 @@ class WideResNet(nn.Module):
         self.penultimate = out
 
         if Args.singleHead:
-            out_ = self.subPredictionsNet(out)
+            subOuts.append(self.subPredictionsNet[3](out))
+            # out_ = self.subPredictionsNet(out)
         else:
             branches = []
             for i in range(self.num_classes):
                 branches.append(self.subPredictionsNet[i](out))
             out_ = torch.concat(branches, dim = 1)
-        return out_, self.classification(out)
+        return subOuts, self.classification(out)

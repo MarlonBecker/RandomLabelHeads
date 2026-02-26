@@ -31,11 +31,15 @@ Args.add_argument("--rndHeadHL", type=int, nargs = "*", help="list of random hea
 Args.add_argument("--singleHead", type=bool, help="Do we employ a single head for RND labels? Defaults to 'True', paper is 'singleHead only'."
                                                   "If 'False', as many RLP-heads are employed as there are "
                                                   "'random classes' (labels), i.e., '--subLabels'.")
+Args.add_argument("--headsToReg", type=int, nargs = "*", help="list of RLP-heads from the stages which are considered in regularization loss calculation")
 
 if __name__ == "__main__":
     Args.parse_args()
     if hasattr(torch, "set_float32_matmul_precision"):
         torch.set_float32_matmul_precision("high")
+
+    if not Args.singleHead:
+        raise RuntimeError("Only 'singleHead' supported ATM!")
 
     logDir = os.path.join(Args.logDir, Args.logSubDir)
 
@@ -48,7 +52,6 @@ if __name__ == "__main__":
         with open(os.path.join(logDir, "params.json"), "r") as file:
             parameters = json.load(file)
         Args.parse_args_contin(parameters)
-
 
     torch.distributed.init_process_group(backend="nccl", init_method="env://", rank = int(os.getenv("SLURM_PROCID", -1))) #set rank to 'SLURM_PROCID' if started with slurm, else to -1
     #torch.distributed.init_process_group(backend="gloo", init_method="env://", rank = int(os.getenv("SLURM_PROCID", -1))) #set rank to 'SLURM_PROCID' if started with slurm, else to -1
@@ -71,7 +74,7 @@ if __name__ == "__main__":
     if hasattr(torch, "compile") and int(sys.version.split(".")[1]) < 11: #compile not available for python 11 yet
         model = torch.compile(model)
     model = torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)
-    model = torch.nn.parallel.DistributedDataParallel(model, find_unused_parameters=False)
+    model = torch.nn.parallel.DistributedDataParallel(model, find_unused_parameters=True)
 
     optimizer = getOptimizer()(model.parameters())
     lrScheduler: _LRScheduler = getLRScheduler(optimizer)
@@ -114,10 +117,10 @@ if __name__ == "__main__":
             subTargets = fullTargets[:,1] if Args.singleHead else fullTargets[:,1] + Args.subLabels*fullTargets[:,0]
 
             subPredictions, predictions = model(inputs)
-
-            loss = crossentropy(predictions, targets, smoothing = Args.label_smoothing)
-            subLoss = crossentropy(subPredictions, subTargets)
             
+            loss = crossentropy(predictions, targets, smoothing = Args.label_smoothing)
+            subLoss = sum(crossentropy(subPredictions[i], subTargets) for i in range(len(subPredictions))) 
+
             if Args.grad_clip_norm != 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), Args.grad_clip_norm)
 
@@ -129,12 +132,14 @@ if __name__ == "__main__":
                     param.grad += grad
                 param.requires_grad = False
 
-            equalLoss = equalLossFunc(subPredictions, subTargets = subTargets, targets = targets)
-            finalLoss = loss.mean() + Args.regFactor * equalLoss.mean()
+            equalLoss = sum(equalLossFunc(subPredictions[i], subTargets = subTargets, targets = targets) for i in range(len(subPredictions)) if i in Args.headsToReg) 
+            finalLoss = loss.mean() + (Args.regFactor * equalLoss.mean() if Args.regFactor != 0 else 0)
             finalLoss.backward()
 
             for param in subPredictionParams:
                 param.requires_grad = True
+
+            logs = {"loss": loss, "equalLoss": equalLoss, "subLoss": subLoss}
 
             optimizer.step()
             optimizer.zero_grad()
@@ -144,8 +149,6 @@ if __name__ == "__main__":
                 state["loss"] = loss
                 state["predictions"] = predictions
                 state["subPredictions"] = subPredictions
-                state["equalLoss"] = equalLoss
-                state["subLoss"] = subLoss
                 state["targets"] = targets
                 state["subTargets"] = subTargets
                 state["iterationTime"] = end_time-start_time

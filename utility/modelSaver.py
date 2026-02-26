@@ -61,4 +61,6 @@ class ModelSaver():
         self.model.load_state_dict(state['modelState'])
         self.optimizer.load_state_dict(state['optimizerState'])
 
+        self.bestTestAccur = state['bestTestAccur']
+
         return state['epoch']

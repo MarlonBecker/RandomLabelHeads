@@ -1,5 +1,5 @@
 logDir = "logs"
-logSubDir = "RLP-heads_test"
+logSubDir = "RLP-heads_multiStage_test"
 truncate = false
 
 contin = false
@@ -20,7 +20,7 @@ saveCheckpointInterval = 0
 
 verbose = false
 logEach = 1
-metrics = ["learningRate", "loss", "accuracy", "subAccuracy", "equalLoss"]
+metrics = ["learningRate", "loss", "accuracy", "subAccuracy"]
 
 dataThreads = 6 
 dataDir = ".datasets"
@@ -76,4 +76,4 @@ subLR = 1
 singleHead = true
 equalLoss = "cross"
 rndHeadHL = []
-
+headsToReg = []

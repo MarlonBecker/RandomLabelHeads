@@ -47,6 +47,7 @@ class DataLogger:
                     with h5py.File(self.filePath, "w" if Args.truncate else "w-") as f:
                         f.create_group("train")
                         f.create_group("test")
+
                 except FileExistsError as e:
                     raise FileExistsError("To overwrite existing logfile use '--truncate' option. ") from e
             else:

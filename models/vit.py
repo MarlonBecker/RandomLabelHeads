@@ -82,13 +82,12 @@ class Transformer(nn.Module):
             ]))
         
     def forward(self, x):
-        #sideOut = None
+        layerOutputs = []
         for i, (attn, ff) in enumerate(self.layers):
             x = attn(x) + x
             x = ff(x) + x
-            #if self.sideOutputIndex == i:
-                #sideOut = x
-        return x #, sideOut
+            layerOutputs.append(x)
+        return x , layerOutputs
 
 class SimpleViT(nn.Module):
     def __init__(self, num_classes):
@@ -131,6 +130,7 @@ class SimpleViT(nn.Module):
         self.transformer = Transformer(dim, depth, heads, dim_head, mlp_dim)
 
         self.finalLayerNorm = nn.LayerNorm(dim)
+        self.subPredictionsNet_finalLayerNorm = nn.ModuleList([nn.LayerNorm(dim, elementwise_affine = True) for _ in range(depth)])
         self.classification = nn.Linear(dim, num_classes)
 
         dimensions = [dim] + Args.rndHeadHL + [Args.subLabels]
@@ -141,9 +141,10 @@ class SimpleViT(nn.Module):
                 layers.append(nn.ReLU(inplace=True))
         singleHead = nn.Sequential(*layers)
         if Args.singleHead:
-            self.subPredictionsNet = singleHead
+            singleHead_subPredictionsNet = singleHead
         else:
-            self.subPredictionsNet = nn.ModuleList([deepcopy(singleHead) for _ in range(self.num_classes)])
+            singleHead_subPredictionsNet = nn.ModuleList([deepcopy(singleHead) for _ in range(self.num_classes)])
+        self.subPredictionsNet = nn.ModuleList([deepcopy(singleHead_subPredictionsNet) for _ in range(depth)])
 
         self.penultimate = None
 
@@ -154,21 +155,17 @@ class SimpleViT(nn.Module):
         pe = posemb_sincos_2d(x)
         x = rearrange(x, 'b ... d -> b (...) d') + pe
 
-        x = self.transformer(x)  #x, sideOut = self.transformer(x)
+        x, layerOutputs = self.transformer(x)
         x = x.mean(dim = 1)
-        #sideOut = sideOut.mean(dim = 1)
+        
+        for i in range(len(layerOutputs)):
+            layerOutputs[i] = layerOutputs[i].mean(dim = 1)
+            layerOutputs[i] = self.subPredictionsNet_finalLayerNorm[i](layerOutputs[i])
+            layerOutputs[i] = self.subPredictionsNet[i](layerOutputs[i])
 
         self.penultimate = self.finalLayerNorm(x)
-
-        if Args.singleHead:
-            out_ = self.subPredictionsNet(self.penultimate)
-        else:
-            branches = []
-            for i in range(self.num_classes):
-                branches.append(self.subPredictionsNet[i](self.penultimate))
-            out_ = torch.concat(branches, dim = 1)
-
-        return out_, self.classification(self.penultimate)
+        
+        return layerOutputs, self.classification(self.penultimate)
     
     
     def setBatchNormTracking(self, track_running_stats: bool):

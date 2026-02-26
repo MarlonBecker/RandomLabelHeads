@@ -10,6 +10,8 @@ class BaseMetric:
     logTest: bool = True
     printTrain: bool = True
     printTest: bool = True
+    maxIterations: int = None
+    shape: tuple[int] = () #defines shape of data (excluding length/batch/epoch dimension)
     consolePrintFormat: str = ".4f"
     concatenateWorkers: bool = True #whether to concatenate data from all workers after iteration or just use local_rank==0's data
     def __init__(self):
@@ -22,10 +24,10 @@ class BaseMetric:
 
     def getDisplayStr(self) -> float:
         """reduce buffer and generate str for command line output"""
+        return f"{np.mean(np.concatenate(self.buffer, axis = -1)):{self.consolePrintFormat}}"
         # @TODO: use _reduceData here already?! Should work in most cases, otherwise metric should override this method
-        return f"{np.mean(np.concatenate(self.buffer)):{self.consolePrintFormat}}"
 
-    def _reduceData(self) -> np.ndarray:
+    def _reduceData(self):
         """reduce data to write to buffer
         default: no reduction
         
@@ -33,6 +35,7 @@ class BaseMetric:
         return values have to have at least 1 dim (i.e. len(...)==1)
         """
         return np.array([np.mean(np.concatenate(self.buffer))])
+
 
     def fetchMetric(self, state: dict):
         """
@@ -63,26 +66,30 @@ class BaseMetric:
         raise NotImplementedError
 
     def flushData(self, file: h5py.File, mode: str):
+
         if len(self.buffer) == 0:
             raise RuntimeError(f"No data collected for metric {self.name} in set {mode}")
+
         data = self._reduceData()
 
         if self.firstFlush:
             # determine data shape
             self.firstFlush = False
             shape = data.shape[1:] if len(data.shape) > 1 else ()
-            
+
             # create datasets
             if self.logTrain:
                 file["train"].create_dataset(self.name, shape=(0, *shape), dtype=float, maxshape=(None, *shape), chunks=True)
             if  self.logTest:
                 file["test"].create_dataset(self.name, shape=(0, *shape), dtype=float, maxshape=(None, *shape), chunks=True)
-            
+
         dataset = file[mode][self.name]
         dataset.resize(len(dataset)+len(data), axis = 0)
         dataset[len(dataset)-len(data):, ...] = np.array(data)
 
         self.buffer = []
+
+
 
 available_metrics = {}
 def addMetric(class_):
@@ -143,11 +150,26 @@ class MetricAccuracy(BaseMetric):
 
 @addMetric
 class MetricSubAccuracy(BaseMetric):
+    shape = (4,)
     logTest: bool = False
     name = "subAccuracy"
     consolePrintFormat = ".2%"
-    def calcMetric(self, state: dict) -> np.ndarray:
-        return (torch.argmax(state["subPredictions"].data, 1) == state["subTargets"]).to(float).cpu().numpy()
+    def __init__(self, *args, **kwargs):
+        super(MetricSubAccuracy, self).__init__(*args, **kwargs)
+        # @TODO this shouldnt be hardcoded. and not here.
+        if Args.model == "ViT":
+            self.shape = (12,)
+        elif Args.model == "WRN":
+            self.shape = (4,)
+        elif Args.model.startswith("roberta"):
+            self.shape = (12,)
+        else:
+            raise RuntimeWarning("need to define number of multistage attachement points for model")
+
+    def calcMetric(self, state: dict):
+        return np.stack(list((torch.argmax(state["subPredictions"][i].data, 1) == state["subTargets"]).to(float).cpu().numpy() for i in range(len(state["subPredictions"]))))
+    def _reduceData(self):
+        return np.expand_dims(np.mean(np.concatenate(self.buffer, axis = -1), axis = -1), axis = 0)
 
 @addMetric
 class MetricLayerNormBias(BaseMetric):

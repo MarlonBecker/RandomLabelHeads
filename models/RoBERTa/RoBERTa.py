@@ -10,6 +10,7 @@ import os
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from copy import deepcopy
 
 from .fairseq_encoder import (
     FairseqEncoder,
@@ -55,22 +56,49 @@ class RobertaModel(FairseqEncoderModel):
 
         self.register_classification_head("sentenceClassification", self.num_classes)
         #self.register_classification_head("subPredictionsNetHead", Args.subLabels)
-        self.subPredictionsNet = RobertaRandomLabelHead(input_dim=self.args.encoder_embed_dim,
-                                                        num_labels=Args.subLabels)
+        #self.subPredictionsNet = RobertaRandomLabelHead(input_dim=self.args.encoder_embed_dim,
+        #                                                num_labels=Args.subLabels)
+
+        depth, dim = self.args.encoder_layers, self.args.encoder_embed_dim
+
+        self.finalLayerNorm = nn.LayerNorm(dim)
+        self.subPredictionsNet_finalLayerNorm = nn.ModuleList([nn.LayerNorm(dim, elementwise_affine = True) for _ in range(depth)])
+        self.classification = nn.Linear(dim, num_classes)
+
+        dimensions = [dim] + Args.rndHeadHL + [Args.subLabels]
+        layers = []
+        for i in range(len(dimensions) - 1):
+            layers.append(nn.Linear(dimensions[i], dimensions[i+1]))
+            if i != len(dimensions) - 2:
+                layers.append(nn.ReLU(inplace=True))
+        singleHead = nn.Sequential(*layers)
+        if Args.singleHead:
+            singleHead_subPredictionsNet = singleHead
+        else:
+            singleHead_subPredictionsNet = nn.ModuleList([deepcopy(singleHead) for _ in range(self.num_classes)])
+        self.subPredictionsNet = nn.ModuleList([deepcopy(singleHead_subPredictionsNet) for _ in range(depth)])
+
+        self.penultimate = None
 
     def forward(
         self,
         src_tokens,
         features_only=True,
-        return_all_hiddens=False,
+        return_all_hiddens=True,
         classification_head_name=None,
         **kwargs,
     ):
-        x, extra = self.encoder(src_tokens, features_only, return_all_hiddens, **kwargs)
+        x, layerOutputs = self.encoder(src_tokens, features_only, return_all_hiddens, **kwargs)
+        layerOutputs = [layerOutput for layerOutput in layerOutputs["inner_states"][0:self.args.encoder_layers]]
 
-        sentenceClassifier = self.classification_heads["sentenceClassification"](x)
-        subPrediction = self.subPredictionsNet(x)
-        return subPrediction, sentenceClassifier
+        for i in range(len(layerOutputs)):
+            layerOutputs[i] = layerOutputs[i][0] # <s> token equivalent to [CLS] token for RoBERTa
+            layerOutputs[i] = self.subPredictionsNet_finalLayerNorm[i](layerOutputs[i])
+            layerOutputs[i] = self.subPredictionsNet[i](layerOutputs[i])
+
+        self.penultimate = self.finalLayerNorm(x)
+
+        return layerOutputs, self.classification_heads["sentenceClassification"](self.penultimate)
 
     def _get_adaptive_head_loss(self):
         norm_loss = 0
@@ -373,9 +401,11 @@ class RobertaEncoder(FairseqEncoder):
             return_all_hiddens=return_all_hiddens,
             token_embeddings=kwargs.get("token_embeddings", None),
         )
+
         # T x B x C -> B x T x C
         features = encoder_out["encoder_out"][0].transpose(0, 1)
         inner_states = encoder_out["encoder_states"] if return_all_hiddens else None
+
         return features, {"inner_states": inner_states}
 
     def max_positions(self):

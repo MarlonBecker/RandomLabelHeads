@@ -56,7 +56,7 @@ Important Command Line Arguments
 | Option | Description | Default |
 | ----------- | ----------- | ----------- |
 | `--logDir` | (Main) Directory to store logs | `./logs` |
-| `--logSubDir` | Subdirectory to store logs | `RLP-heads_test` |
+| `--logSubDir` | Subdirectory to store logs | `RLP-heads_multiStage_test` |
 | `--subLabels` | Number of random labels (learned by RLP-head) | `10` |
 | `--regFactor` | Regularization strength | `0` |
 | `--epochs` | Total number of epochs | `200` |
@@ -65,6 +65,8 @@ Important Command Line Arguments
 | `--model` | Classification network to be used | `WRN` |
 | `--dataset` | Dataset to be trained on (classification task) | `CIFAR100` |
 | `--labelNoise` | Fraction of label noise to be applied to classification labels | `0` |
+| `--headsToReg` | RLP-heads being included in the generalization loss calculation given as space separated list, e.g., `2 4 6`. **Do not leave empty if --regFactor is not `0`**. | empty |
+
 
 Call `python -m  torch.distributed.run main.py -h` for an overview of all available arguments.
 

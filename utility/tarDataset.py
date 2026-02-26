@@ -3,7 +3,6 @@
 import tarfile
 from io import BytesIO
 from PIL import Image, ImageFile
-import numpy as np
 
 from torch.utils.data import Dataset, get_worker_info
 
