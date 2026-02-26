@@ -1,0 +1,19 @@
+model="roberta-base"
+epochs = 10
+
+optimizer = "AdamW"
+weightDecay = 0.01
+
+batchSize = 32
+dataset = "YahooAnswers"
+flip = false
+crop = false
+cut = false
+randAugment = false
+mixup = false
+
+singleHead = true
+subLabels = 100000
+
+learningRate = 1e-4
+LRScheduler_StartRamp_epochs = 1e-1

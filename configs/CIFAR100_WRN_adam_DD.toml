@@ -1,0 +1,18 @@
+# According to Double Descent paper:  https://arxiv.org/pdf/1912.02292
+epochs = 4000
+
+# Optimizer (momenta as per PyTorch defaults)
+optimizer = "AdamW"
+weightDecay = 0
+
+# Scheduler
+lrScheduler = ["const"]
+learningRate = 0.0001
+
+# Data augmentation
+flip = true
+crop = true
+cut = false
+
+# Label Noise (varied from 0 - 20% in 5% steps, common setting: 15%). CIFAR-100 exhibits double descent even w/o noise.
+labelNoise = 0

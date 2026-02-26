@@ -1,0 +1,16 @@
+## Standard WRN setup for RLR
+
+# From defaults: optimizer SGD, 200 epochs, cosine scheduler with warm-up
+weightDecay = 0
+
+# Data augmentation
+flip = false
+crop = false
+cut = false
+
+# Label Noise
+labelNoise = 0
+
+# Random Label params
+subLabels = 10000
+singleHead = true
